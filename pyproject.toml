@@ -251,7 +251,7 @@ web = [
 ]
 
 [project.scripts]
-gbench = "gbench.cli:main"
+gbench = "gbench.entrypoint:main"
 gbench-web = "gbench.web.app:cli_main"
 
 [tool.setuptools.packages.find]

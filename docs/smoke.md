@@ -1,3 +1,27 @@
+# Read-only environment diagnostics
+
+Use `gbench --doctor` to check whether gbench's core dependency modules are discoverable in the current Python environment.
+This command does not run benchmarks, start servers, download models, or make network requests.
+
+```bash
+gbench --doctor
+```
+
+To validate selected built-in evaluation suite names:
+
+```bash
+gbench --doctor --evals aime,bfcl
+```
+
+Dependency checks report whether required Python modules are discoverable in the current environment.
+The optional `--evals` check reads the built-in suite registry without importing benchmark runners.
+Renamed suites are recognized; planned and unknown suites are reported.
+Dynamically loaded custom suites are not included.
+
+`--doctor` is read-only and separate from `--preflight`, which performs suite-specific prerequisite checks and may inspect local resources.
+
+---
+
 # Preflight, smoke test and parallel suites
 
 Three flags for running a large sweep (all 111 `--evals all` suites, or any `--evals` selection)
