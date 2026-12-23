@@ -15,171 +15,237 @@
 """Read-only environment diagnostics for gbench."""
 
 import argparse
-import ast
-import importlib.util
+import importlib.metadata
+import platform
+import re
+import shutil
 import sys
 from pathlib import Path
 
 MIN_PYTHON = (3, 11)
 
-# Distribution-independent import names for gbench's core dependencies.
-REQUIRED_MODULES = {
-    "pandas": "pandas",
-    "pyarrow": "pyarrow",
-    "numpy": "numpy",
-    "huggingface-hub": "huggingface_hub",
-    "datasets": "datasets",
-    "requests": "requests",
-    "pydantic": "pydantic",
-    "Pillow": "PIL",
-    "aiohttp": "aiohttp",
-    "tqdm": "tqdm",
-}
 
-
-def _read_string_dict(path: Path, variable: str) -> dict:
-    """Read a literal string dictionary without importing its module."""
+def _project_metadata():
+    """Read project metadata from pyproject.toml."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-    except (OSError, SyntaxError):
+        import tomllib
+
+        path = Path(__file__).resolve().parent.parent / "pyproject.toml"
+        with path.open("rb") as file:
+            return tomllib.load(file).get("project", {})
+    except (OSError, ValueError):
         return {}
 
-    for node in ast.walk(tree):
-        if not isinstance(node, (ast.Assign, ast.AnnAssign)):
-            continue
 
-        targets = (
-            node.targets if isinstance(node, ast.Assign) else [node.target]
-        )
-        if not any(
-            isinstance(target, ast.Name) and target.id == variable
-            for target in targets
-        ):
-            continue
-
-        value = node.value
-        if not isinstance(value, ast.Dict):
-            return {}
-
-        result = {}
-        for key, item in zip(value.keys, value.values):
-            if isinstance(key, ast.Constant) and isinstance(key.value, str):
-                if isinstance(item, ast.Constant) and isinstance(
-                    item.value, str
-                ):
-                    result[key.value] = item.value
-        return result
-
-    return {}
+def _distribution_name(requirement):
+    """Extract a distribution name from a dependency declaration."""
+    match = re.match(r"\s*([A-Za-z0-9][A-Za-z0-9._-]*)", requirement)
+    return match.group(1) if match else None
 
 
-def _read_suite_names(path: Path) -> set:
-    """Read SUITES dictionary keys without importing benchmark runners."""
+def _version(distribution):
+    """Return an installed distribution version, if available."""
     try:
-        tree = ast.parse(path.read_text(encoding="utf-8-sig"))
-    except (OSError, SyntaxError):
-        return set()
-
-    for node in ast.walk(tree):
-        if not isinstance(node, ast.Assign):
-            continue
-        if not any(
-            isinstance(target, ast.Name) and target.id == "SUITES"
-            for target in node.targets
-        ):
-            continue
-
-        if isinstance(node.value, ast.Dict):
-            return {
-                key.value
-                for key in node.value.keys
-                if isinstance(key, ast.Constant) and isinstance(key.value, str)
-            }
-    return set()
+        return importlib.metadata.version(distribution)
+    except importlib.metadata.PackageNotFoundError:
+        return None
 
 
-def _suite_sources():
-    package_dir = Path(__file__).parent / "runners" / "eval_suites"
-    registry = package_dir / "__init__.py"
-    base = package_dir / "base.py"
 
-    suites = _read_suite_names(registry)
-    renamed = _read_string_dict(base, "RENAMED_SUITES")
-    roadmap = _read_string_dict(base, "ROADMAP_SUITES")
-    return suites, renamed, roadmap
+def _check_core_dependencies():
+    """Check dependencies declared by the project itself."""
+    project = _project_metadata()
+    dependencies = project.get("dependencies")
 
-
-def _parse_evals(values):
-    return [
-        name.strip().lower()
-        for value in values or []
-        for name in value.split(",")
-        if name.strip()
-    ]
-
-
-def _check_suites(names):
-    suites, renamed, roadmap = _suite_sources()
-    ok = True
-
-    if not suites:
-        print("[FAIL] Could not read the built-in suite registry.")
+    if not dependencies:
+        print("[FAIL] Could not determine declared project dependencies.")
         return False
 
-    for name in names:
-        if name in suites:
-            print(f"[ OK ] Evaluation suite: {name}")
-        elif name in renamed and renamed[name] in suites:
-            print(f"[WARN] '{name}' was renamed to '{renamed[name]}'.")
-        elif name in roadmap:
-            print(f"[FAIL] '{name}' is planned but is not currently runnable.")
+    ok = True
+
+    for requirement in dependencies:
+        name = _distribution_name(requirement)
+        if not name:
+            print("[WARN] Could not parse a declared dependency.")
             ok = False
+            continue
+
+        version = _version(name)
+        if version:
+            print(f"[ OK ] {name} {version}")
         else:
-            print(f"[FAIL] Unknown evaluation suite: '{name}'.")
+            print(f"[FAIL] {name} is not installed.")
             ok = False
 
     return ok
 
 
-def run_doctor(evals=None):
+
+def _check_serving_components():
+    """Report optional serving components without requiring them."""
+    print("\nOptional serving components:")
+
+    for distribution in ("vllm", "sglang", "torch"):
+        version = _version(distribution)
+        if version:
+            print(f"[ OK ] {distribution} {version}")
+        else:
+            print(f"[INFO] {distribution} is not installed (optional).")
+
+
+def _check_accelerators():
+    """Report visible accelerators when supported by installed packages."""
+    print("\nAccelerators:")
+
+    try:
+        import torch
+    except ImportError:
+        print("[INFO] PyTorch is not installed; accelerator detection skipped.")
+        return
+
+    try:
+        if torch.cuda.is_available():
+            count = torch.cuda.device_count()
+            print(f"[ OK ] CUDA available ({count} device(s))")
+            return
+
+        xpu = getattr(torch, "xpu", None)
+        if xpu is not None and xpu.is_available():
+            print(f"[ OK ] XPU available ({xpu.device_count()} device(s))")
+            return
+
+        print("[INFO] No supported accelerator detected.")
+    except Exception:
+        print("[WARN] Accelerator availability could not be determined.")
+
+
+
+def _check_docker():
+    """Check Docker CLI availability without contacting the daemon."""
+    print("\nDocker:")
+
+    executable = shutil.which("docker")
+    if executable is None:
+        print("[INFO] Docker CLI not found on PATH.")
+        return
+
+    print("[ OK ] Docker CLI is available.")
+    # Do not run `docker info`: it contacts the Docker daemon.
+
+
+
+def _check_disk(results_dir):
+    """Report free disk space without displaying the directory path."""
+    print("\nResults directory disk space:")
+
+    try:
+        if "\0" in str(results_dir):
+            raise ValueError("Invalid path")
+
+        path = Path(results_dir).expanduser()
+
+        while not path.exists() and path != path.parent:
+            path = path.parent
+
+        if not path.is_dir():
+            print("[WARN] Could not determine results directory disk space.")
+            return
+
+        free_gb = shutil.disk_usage(path).free / 1_000_000_000
+        print(f"[ OK ] {free_gb:.1f} GB free.")
+    except (OSError, ValueError, RuntimeError):
+        print("[WARN] Could not determine free disk space.")
+
+
+
+def _resolve_suites(evals):
+    """Resolve suite aliases and names using the existing gbench registry."""
+    if not evals:
+        return True
+
+    from .cli import _expand_selected_suites
+    from .runners.eval_suites import resolve_suite_name
+
+    names = [
+        name.strip().lower()
+        for value in evals
+        for name in value.split(",")
+        if name.strip()
+    ]
+
+    resolved = []
+
+    for name in names:
+        try:
+            resolved.append(resolve_suite_name(name))
+        except ValueError as error:
+            print(f"[FAIL] {error}")
+            return False
+
+    try:
+        suites = _expand_selected_suites(resolved)
+    except (ImportError, ValueError, RuntimeError) as error:
+        print(f"[FAIL] Could not resolve evaluation suites: {error}")
+        return False
+
+    if not suites:
+        print("[WARN] No runnable evaluation suites were selected.")
+        return True
+
+    print("\nEvaluation suite selection:")
+    for suite in suites:
+        print(f"[ OK ] {suite}")
+
+    return True
+
+
+def run_doctor(evals=None, results_dir=Path("./results")):
     """Run local, read-only environment checks."""
     print("gbench doctor")
-    print("Read-only diagnostics; no benchmarks or network checks will run.")
+    print("Read-only diagnostics. No benchmarks, downloads, or network checks.")
     print()
 
     ok = True
 
+    print(f"Operating system: {platform.system()} {platform.release()}")
+
     if sys.version_info >= MIN_PYTHON:
-        print(
-            f"[ OK ] Python {sys.version_info.major}.{sys.version_info.minor}"
-        )
+        print(f"[ OK ] Python {platform.python_version()}")
     else:
         print("[FAIL] Python 3.11 or newer is required.")
         ok = False
 
-    print()
-    print("Core dependencies:")
+    project = _project_metadata()
+    project_version = project.get("version")
+    installed_version = _version("gbench")
 
-    for distribution, module in REQUIRED_MODULES.items():
-        try:
-            available = importlib.util.find_spec(module) is not None
-        except (ImportError, ValueError, AttributeError):
-            available = False
+    version = installed_version or project_version
+    if version:
+        print(f"gbench version: {version}")
+    else:
+        print("gbench version: unavailable")
 
-        if available:
-            print(f"[ OK ] {distribution}")
-        else:
-            print(f"[FAIL] {distribution} is not available.")
-            ok = False
+    print("\nCore dependencies:")
+    ok = _check_core_dependencies() and ok
 
-    names = _parse_evals(evals)
-    if names:
-        print()
-        print("Evaluation suite selection:")
-        ok = _check_suites(names) and ok
+    _check_serving_components()
+    _check_accelerators()
+    _check_docker()
+    _check_disk(results_dir)
 
-    print()
-    print("Doctor result: " + ("PASS" if ok else "ISSUES FOUND"))
+    ok = _resolve_suites(evals) and ok
+
+    print("\nNext steps:")
+    if ok:
+        print("- Core environment checks passed.")
+    else:
+        print("- Resolve the reported issues before running benchmarks.")
+
+    print("- Configure a serving backend for local model execution.")
+    print("- Use --remote-endpoint when benchmarking a remote server.")
+    print("- Check Docker availability for suites that require containers.")
+
+    print("\nDoctor result: " + ("PASS" if ok else "ISSUES FOUND"))
     return 0 if ok else 1
 
 
@@ -187,13 +253,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(
         description="Run read-only gbench environment diagnostics."
     )
+    parser.add_argument("--evals", nargs="+")
     parser.add_argument(
-        "--evals",
-        nargs="+",
-        help="Optionally validate selected evaluation suite names.",
+        "--results-dir",
+        type=Path,
+        default=Path("./results"),
     )
     args = parser.parse_args(argv)
-    return run_doctor(args.evals)
+
+    return run_doctor(
+        evals=args.evals,
+        results_dir=args.results_dir,
+    )
 
 
 if __name__ == "__main__":

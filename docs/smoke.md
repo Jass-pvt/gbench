@@ -1,24 +1,37 @@
 # Read-only environment diagnostics
 
-Use `gbench --doctor` to check whether gbench's core dependency modules are discoverable in the current Python environment.
-This command does not run benchmarks, start servers, download models, or make network requests.
+Use `gbench --doctor` to inspect the local environment before running benchmarks.
+
+The command reports:
+
+- Operating system, Python version and gbench version.
+- Availability and versions of declared core dependencies.
+- Optional serving components, including vLLM, SGLang and PyTorch.
+- Visible accelerators when PyTorch is installed and supports detection.
+- Docker CLI availability, without contacting the Docker daemon.
+- Free disk space available for the configured results directory.
+- Selected evaluation suite names and aliases, when `--evals` is supplied.
+
+Run the basic environment check:
 
 ```bash
 gbench --doctor
 ```
 
-To validate selected built-in evaluation suite names:
+Validate selected evaluation suites:
 
 ```bash
-gbench --doctor --evals aime,bfcl
+gbench --doctor --evals safety
+gbench --doctor --evals audio
+gbench --doctor --evals pt
+gbench --doctor --evals all
 ```
 
-Dependency checks report whether required Python modules are discoverable in the current environment.
-The optional `--evals` check reads the built-in suite registry without importing benchmark runners.
-Renamed suites are recognized; planned and unknown suites are reported.
-Dynamically loaded custom suites are not included.
+The `--evals` option uses gBench's existing suite-name resolution and built-in suite registry. Renamed suites are recognized, and unknown or planned suites are reported.
 
-`--doctor` is read-only and separate from `--preflight`, which performs suite-specific prerequisite checks and may inspect local resources.
+Core dependency failures and invalid suite selections are reported as issues. Optional serving components are informational and are not required for a successful environment check.
+
+`--doctor` is read-only: it does not run benchmarks, start servers, download models, contact the Docker daemon or make network requests. It does not replace `--preflight`, which performs suite-specific prerequisite checks and may inspect local resources.
 
 ---
 

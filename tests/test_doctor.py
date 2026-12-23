@@ -12,157 +12,148 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
 """Tests for read-only gbench doctor diagnostics."""
 
-import sys
-import types
-
-from gbench import doctor, entrypoint
+from gbench import doctor
 
 
-def test_read_string_dict_reads_literal_mappings(tmp_path):
-    source = tmp_path / "mapping.py"
-    source.write_text(
-        'RENAMED_SUITES = {"old_name": "new_name"}\n',
-        encoding="utf-8",
-    )
+def test_parse_project_metadata():
+    metadata = doctor._project_metadata()
 
-    assert doctor._read_string_dict(source, "RENAMED_SUITES") == {
-        "old_name": "new_name"
-    }
+    assert metadata["name"] == "gbench"
+    assert metadata["version"]
 
 
-def test_read_string_dict_returns_empty_for_non_literal_mapping(tmp_path):
-    source = tmp_path / "mapping.py"
-    source.write_text(
-        "RENAMED_SUITES = build_mapping()\n",
-        encoding="utf-8",
-    )
-
-    assert doctor._read_string_dict(source, "RENAMED_SUITES") == {}
+def test_distribution_name():
+    assert doctor._distribution_name("pandas>=2.0") == "pandas"
+    assert doctor._distribution_name("huggingface-hub") == "huggingface-hub"
 
 
-def test_read_suite_names_reads_literal_registry(tmp_path):
-    source = tmp_path / "registry.py"
-    source.write_text(
-        'SUITES = {"aime": run_aime, "bfcl": run_bfcl}\n',
-        encoding="utf-8",
-    )
+def test_missing_optional_serving_components_are_informational(
+    monkeypatch, capsys
+):
+    monkeypatch.setattr(doctor, "_version", lambda name: None)
 
-    assert doctor._read_suite_names(source) == {"aime", "bfcl"}
-
-
-def test_parse_evals_splits_comma_separated_values():
-    assert doctor._parse_evals(["AIME,bfcl", " wildbench "]) == [
-        "aime",
-        "bfcl",
-        "wildbench",
-    ]
-
-
-def test_check_suites_accepts_known_and_renamed_suites(monkeypatch, capsys):
-    monkeypatch.setattr(
-        doctor,
-        "_suite_sources",
-        lambda: (
-            {"aime", "bfcl"},
-            {"old_bfcl": "bfcl"},
-            {},
-        ),
-    )
-
-    assert doctor._check_suites(["aime", "old_bfcl"]) is True
+    doctor._check_serving_components()
 
     output = capsys.readouterr().out
-    assert "[ OK ] Evaluation suite: aime" in output
-    assert "renamed to 'bfcl'" in output
+    assert "optional" in output.lower()
+    assert "[FAIL]" not in output
 
 
-def test_check_suites_rejects_unknown_and_roadmap_suites(monkeypatch, capsys):
-    monkeypatch.setattr(
-        doctor,
-        "_suite_sources",
-        lambda: (
-            {"aime"},
-            {},
-            {"planned_suite": "#1"},
-        ),
-    )
+def test_docker_check_reports_cli_availability(monkeypatch, capsys):
+    monkeypatch.setattr(doctor.shutil, "which", lambda name: "docker")
 
-    assert doctor._check_suites(["unknown_suite", "planned_suite"]) is False
+    doctor._check_docker()
+
+    assert "Docker CLI is available" in capsys.readouterr().out
+
+
+def test_disk_check_does_not_print_absolute_path(tmp_path, capsys):
+    doctor._check_disk(tmp_path)
 
     output = capsys.readouterr().out
-    assert "Unknown evaluation suite" in output
-    assert "planned but is not currently runnable" in output
+    assert "free" in output.lower()
+    assert str(tmp_path) not in output
 
 
-def test_check_suites_fails_when_registry_cannot_be_read(monkeypatch, capsys):
-    monkeypatch.setattr(
-        doctor,
-        "_suite_sources",
-        lambda: (set(), {}, {}),
+def test_parse_evals_and_suite_selection(monkeypatch, capsys):
+    from gbench import cli
+    from gbench.runners.eval_suites import SUITES
+
+    suites = cli._expand_selected_suites(["safety"])
+
+    assert suites
+    assert all(name in SUITES for name in suites)
+
+
+def test_cli_parser_accepts_doctor_options(tmp_path):
+    from gbench.cli import create_parser
+
+    args = create_parser().parse_args(
+        ["--doctor", "--evals", "safety", "--results-dir", str(tmp_path)]
     )
 
-    assert doctor._check_suites(["aime"]) is False
-    assert (
-        "Could not read the built-in suite registry" in capsys.readouterr().out
-    )
+    assert args.doctor is True
+    assert args.evals == ["safety"]
+    assert args.results_dir == tmp_path
 
 
-def test_run_doctor_reports_available_dependencies(monkeypatch, capsys):
-    monkeypatch.setattr(
-        doctor.importlib.util,
-        "find_spec",
-        lambda module: object(),
-    )
+def test_cli_dispatches_doctor_arguments(monkeypatch, tmp_path):
+    from gbench import cli
 
-    assert doctor.run_doctor() == 0
-
-    output = capsys.readouterr().out
-    assert "[ OK ] Python" in output
-    assert "[ OK ] pandas" in output
-    assert "Doctor result: PASS" in output
-
-
-def test_run_doctor_reports_missing_dependencies(monkeypatch, capsys):
-    monkeypatch.setattr(
-        doctor.importlib.util,
-        "find_spec",
-        lambda module: None if module == "pandas" else object(),
-    )
-
-    assert doctor.run_doctor() == 1
-
-    output = capsys.readouterr().out
-    assert "[FAIL] pandas is not available." in output
-    assert "Doctor result: ISSUES FOUND" in output
-
-
-def test_doctor_entrypoint_does_not_import_cli(monkeypatch):
-    expected_args = ["--evals", "aime"]
     received = {}
 
-    def fake_doctor_main(args):
-        received["args"] = args
-        return 7
-
-    monkeypatch.setattr(doctor, "main", fake_doctor_main)
-
-    assert entrypoint.main(["--doctor", *expected_args]) == 7
-    assert received["args"] == expected_args
-
-
-def test_normal_entrypoint_dispatches_to_cli(monkeypatch):
-    received = {}
-    fake_cli = types.ModuleType("gbench.cli")
-
-    def fake_cli_main(args=None):
-        received["args"] = args
+    def fake_doctor(**kwargs):
+        received.update(kwargs)
         return 0
 
-    fake_cli.main = fake_cli_main
-    monkeypatch.setitem(sys.modules, "gbench.cli", fake_cli)
+    monkeypatch.setattr(doctor, "run_doctor", fake_doctor)
 
-    assert entrypoint.main(["--help"]) == 0
-    assert received["args"] == ["--help"]
+    result = cli.main(
+        ["--doctor", "--evals", "audio", "--results-dir", str(tmp_path)]
+    )
+
+    assert result == 0
+    assert received["evals"] == ["audio"]
+    assert received["results_dir"] == tmp_path
+
+
+def test_run_doctor_reports_environment(monkeypatch, capsys, tmp_path):
+    monkeypatch.setattr(doctor, "_check_core_dependencies", lambda: True)
+    monkeypatch.setattr(doctor, "_check_serving_components", lambda: None)
+    monkeypatch.setattr(doctor, "_check_accelerators", lambda: None)
+    monkeypatch.setattr(doctor, "_check_docker", lambda: None)
+    monkeypatch.setattr(doctor, "_check_disk", lambda path: None)
+    monkeypatch.setattr(doctor, "_resolve_suites", lambda evals: True)
+
+    result = doctor.run_doctor(results_dir=tmp_path)
+
+    output = capsys.readouterr().out
+    assert result == 0
+    assert "Operating system:" in output
+    assert "Python" in output
+    assert "gbench version:" in output
+    assert "Doctor result: PASS" in output
+
+def test_doctor_resolves_safety_alias(capsys):
+    assert doctor._resolve_suites(["safety"]) is True
+
+    output = capsys.readouterr().out
+    assert "Evaluation suite selection:" in output
+
+    from gbench import cli
+    from gbench.runners.eval_suites import SUITES
+
+    expected_suites = cli._expand_selected_suites(["safety"])
+    assert expected_suites
+    assert all(name in SUITES for name in expected_suites)
+    assert all(name in output for name in expected_suites)
+
+
+def test_missing_core_dependency_fails(monkeypatch, capsys):
+    monkeypatch.setattr(
+        doctor,
+        "_project_metadata",
+        lambda: {"dependencies": ["pandas"]},
+    )
+    monkeypatch.setattr(doctor, "_version", lambda name: None)
+
+    assert doctor._check_core_dependencies() is False
+    assert "pandas is not installed" in capsys.readouterr().out
+
+
+def test_unavailable_dependency_metadata_fails(monkeypatch, capsys):
+    monkeypatch.setattr(doctor, "_project_metadata", lambda: {})
+
+    assert doctor._check_core_dependencies() is False
+    assert "Could not determine declared project dependencies" in (
+        capsys.readouterr().out
+    )
+
+
+def test_disk_check_handles_invalid_path(capsys):
+    doctor._check_disk("\0invalid")
+
+    output = capsys.readouterr().out
+    assert "Could not determine free disk space" in output

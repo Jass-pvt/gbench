@@ -820,6 +820,12 @@ raised, an unreachable endpoint): not a verdict on the model.
     )
 
     parser.add_argument(
+        "--doctor",
+        action="store_true",
+        help="Report environment and suite readiness without running benchmarks.",
+    )
+
+    parser.add_argument(
         "--version",
         "-v",
         action="version",
@@ -2654,6 +2660,13 @@ def main(argv: Optional[list[str]] = None):
     if (argv is None and len(sys.argv) == 1) or (argv is not None and len(argv) == 0):
         parser.print_help()
         return 0
+
+    if getattr(args, "doctor", False):
+        from .doctor import run_doctor
+        return run_doctor(
+            evals=args.evals,
+            results_dir=args.results_dir,
+    )
 
     # List plugins mode (independent of any benchmark execution)
     if getattr(args, "list_what", None):
