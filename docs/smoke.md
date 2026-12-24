@@ -1,7 +1,10 @@
 # Preflight, smoke test and parallel suites
 
-## Read-only environment diagnostics
 
+Three flags for running a large sweep (all 111 `--evals all` suites, or any `--evals` selection)
+against one served model:
+
+## Read-only environment diagnostics
 
 Use `gbench --doctor` to inspect the local environment before running benchmarks.
 
@@ -35,9 +38,6 @@ The `--evals` option uses gBench's existing suite-name resolution and built-in s
 Core dependency failures and invalid suite selections are reported as issues. Optional serving components are informational and are not required for a successful environment check.
 
 `--doctor` is read-only: it does not run benchmarks, start servers, download models, contact the Docker daemon or make network requests. It does not replace `--preflight`, which performs suite-specific prerequisite checks and may inspect local resources.
-
-Three flags for running a large sweep (all 111 `--evals all` suites, or any `--evals` selection)
-against one served model:
 
 | Flag | What it does | Calls the model | Typical wall time |
 |---|---|---|---|
