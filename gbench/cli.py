@@ -2666,7 +2666,7 @@ def main(argv: Optional[list[str]] = None):
         return run_doctor(
             evals=args.evals,
             results_dir=args.results_dir,
-    )
+        )
 
     # List plugins mode (independent of any benchmark execution)
     if getattr(args, "list_what", None):

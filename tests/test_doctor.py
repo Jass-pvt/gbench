@@ -130,6 +130,28 @@ def test_doctor_resolves_safety_alias(capsys):
     assert all(name in SUITES for name in expected_suites)
     assert all(name in output for name in expected_suites)
 
+def test_doctor_rejects_unknown_suite(capsys):
+    assert doctor._resolve_suites(["not-a-real-suite"]) is False
+
+    output = capsys.readouterr().out
+    assert "[FAIL]" in output
+    assert "Unknown" in output
+
+
+def test_doctor_rejects_planned_suite(capsys):
+    from gbench.runners.eval_suites import ROADMAP_SUITES, SUITES
+
+    planned_suites = [
+        name for name in ROADMAP_SUITES if name not in SUITES
+    ]
+    assert planned_suites, "Expected at least one planned evaluation suite"
+
+    assert doctor._resolve_suites([planned_suites[0]]) is False
+
+    output = capsys.readouterr().out
+    assert "[FAIL]" in output
+    assert "roadmap" in output.lower()
+
 
 def test_missing_core_dependency_fails(monkeypatch, capsys):
     monkeypatch.setattr(
@@ -144,6 +166,14 @@ def test_missing_core_dependency_fails(monkeypatch, capsys):
 
 
 def test_unavailable_dependency_metadata_fails(monkeypatch, capsys):
+    def missing_distribution(name):
+        raise doctor.importlib.metadata.PackageNotFoundError(name)
+
+    monkeypatch.setattr(
+        doctor.importlib.metadata,
+        "requires",
+        missing_distribution,
+    )
     monkeypatch.setattr(doctor, "_project_metadata", lambda: {})
 
     assert doctor._check_core_dependencies() is False

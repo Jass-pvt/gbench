@@ -51,11 +51,26 @@ def _version(distribution):
         return None
 
 
+def _core_dependencies():
+    """Return required dependencies from installed metadata or pyproject.toml."""
+    try:
+        requirements = importlib.metadata.requires("gbench")
+    except importlib.metadata.PackageNotFoundError:
+        requirements = None
+
+    if requirements is None:
+        return _project_metadata().get("dependencies") or []
+
+    return [
+        requirement
+        for requirement in requirements
+        if not re.search(r";\s*extra\s*==", requirement)
+    ]
+
 
 def _check_core_dependencies():
     """Check dependencies declared by the project itself."""
-    project = _project_metadata()
-    dependencies = project.get("dependencies")
+    dependencies = _core_dependencies()
 
     if not dependencies:
         print("[FAIL] Could not determine declared project dependencies.")
@@ -78,7 +93,6 @@ def _check_core_dependencies():
             ok = False
 
     return ok
-
 
 
 def _check_serving_components():
@@ -119,7 +133,6 @@ def _check_accelerators():
         print("[WARN] Accelerator availability could not be determined.")
 
 
-
 def _check_docker():
     """Check Docker CLI availability without contacting the daemon."""
     print("\nDocker:")
@@ -131,7 +144,6 @@ def _check_docker():
 
     print("[ OK ] Docker CLI is available.")
     # Do not run `docker info`: it contacts the Docker daemon.
-
 
 
 def _check_disk(results_dir):
@@ -157,14 +169,13 @@ def _check_disk(results_dir):
         print("[WARN] Could not determine free disk space.")
 
 
-
 def _resolve_suites(evals):
     """Resolve suite aliases and names using the existing gbench registry."""
     if not evals:
         return True
 
     from .cli import _expand_selected_suites
-    from .runners.eval_suites import resolve_suite_name
+    from .runners.eval_suites import SUITES, resolve_suite_name
 
     names = [
         name.strip().lower()
@@ -173,31 +184,36 @@ def _resolve_suites(evals):
         if name.strip()
     ]
 
-    resolved = []
-
-    for name in names:
-        try:
-            resolved.append(resolve_suite_name(name))
-        except ValueError as error:
-            print(f"[FAIL] {error}")
-            return False
-
     try:
-        suites = _expand_selected_suites(resolved)
+        suites = _expand_selected_suites(names)
     except (ImportError, ValueError, RuntimeError) as error:
         print(f"[FAIL] Could not resolve evaluation suites: {error}")
         return False
 
-    if not suites:
+    resolved = []
+
+    for name in suites:
+        try:
+            suite_name = resolve_suite_name(name)
+        except ValueError as error:
+            print(f"[FAIL] {error}")
+            return False
+
+        if suite_name not in SUITES:
+            print(f"[FAIL] Unknown evaluation suite: {name}")
+            return False
+
+        resolved.append(suite_name)
+
+    if not resolved:
         print("[WARN] No runnable evaluation suites were selected.")
         return True
 
     print("\nEvaluation suite selection:")
-    for suite in suites:
+    for suite in resolved:
         print(f"[ OK ] {suite}")
 
     return True
-
 
 def run_doctor(evals=None, results_dir=Path("./results")):
     """Run local, read-only environment checks."""
