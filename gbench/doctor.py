@@ -64,7 +64,7 @@ def _core_dependencies():
     return [
         requirement
         for requirement in requirements
-        if not re.search(r";\s*extra\s*==", requirement)
+        if not re.search(r";[^;]*\bextra\s*==", requirement)
     ]
 
 

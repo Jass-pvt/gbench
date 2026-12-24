@@ -187,3 +187,23 @@ def test_disk_check_handles_invalid_path(capsys):
 
     output = capsys.readouterr().out
     assert "Could not determine free disk space" in output
+
+
+def test_core_dependencies_excludes_extra_marker_after_platform_marker(
+    monkeypatch,
+):
+    requirements = [
+        "core-package>=1.0",
+        'tree-sitter-python==0.21.0; '
+        '(platform_machine != "ARM64" and '
+        'platform_machine != "aarch64" and '
+        'platform_machine != "arm64") and extra == "evals"',
+    ]
+
+    monkeypatch.setattr(
+        doctor.importlib.metadata,
+        "requires",
+        lambda name: requirements,
+    )
+
+    assert doctor._core_dependencies() == ["core-package>=1.0"]
